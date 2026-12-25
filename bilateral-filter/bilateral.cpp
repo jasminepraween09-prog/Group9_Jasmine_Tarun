@@ -1,14 +1,20 @@
-// Parallel Bilateral Filtering for Image Noise Reduction - Phase 1 prototype
+// Parallel Bilateral Filtering for Image Noise Reduction - Phase 2
+// Three parallel strategies: static std::thread, dynamic std::thread (atomic counter), OpenMP
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 // ---------- Image: grayscale float pixels (0..255) ----------
 class Image {
@@ -148,6 +154,69 @@ public:
     }
 };
 
+// ---------- Phase 2: dynamic scheduling with std::thread ----------
+// Threads grab the next chunk of rows from a shared atomic counter, so a thread
+// on a fast core simply takes more chunks than a thread on a slow core.
+class DynamicFilter : public BilateralFilter {
+    int numThreads, chunk;
+public:
+    DynamicFilter(int r, float ss, float sr, int threads, int chunkRows = 16)
+        : BilateralFilter(r, ss, sr), numThreads(std::max(1, threads)), chunk(std::max(1, chunkRows)) {}
+
+    Image apply(const Image& in) const override {
+        Image out(in.width, in.height);
+        std::atomic<int> nextRow{0};  // the ONLY shared mutable state
+        auto worker = [&] {
+            for (;;) {
+                int y0 = nextRow.fetch_add(chunk, std::memory_order_relaxed);  // claim a chunk
+                if (y0 >= in.height) break;
+                processRows(in, out, y0, std::min(in.height, y0 + chunk));
+            }
+        };
+        std::vector<std::thread> pool;
+        for (int t = 0; t < numThreads; ++t) pool.emplace_back(worker);
+        for (auto& th : pool) th.join();  // join = barrier: all rows done before we return
+        return out;
+    }
+};
+
+// ---------- Phase 2: OpenMP ----------
+// Same row-level parallelism, written as one pragma. schedule(static) gives the
+// same contiguous blocks as ParallelFilter; schedule(dynamic) behaves like DynamicFilter.
+class OpenMPFilter : public BilateralFilter {
+    int numThreads;
+    bool dynamicSchedule;
+public:
+    OpenMPFilter(int r, float ss, float sr, int threads, bool dyn)
+        : BilateralFilter(r, ss, sr), numThreads(std::max(1, threads)), dynamicSchedule(dyn) {}
+
+    static bool available() {
+#ifdef _OPENMP
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    Image apply(const Image& in) const override {
+        Image out(in.width, in.height);
+        const int h = in.height;
+        if (dynamicSchedule) {
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(numThreads) schedule(dynamic, 16)
+#endif
+            for (int y = 0; y < h; ++y) processRows(in, out, y, y + 1);
+        } else {
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(numThreads) schedule(static)
+#endif
+            for (int y = 0; y < h; ++y) processRows(in, out, y, y + 1);
+        }
+        // implicit barrier at the end of the parallel region
+        return out;
+    }
+};
+
 // ---------- Metrics: quality + timing ----------
 class Metrics {
 public:
@@ -166,6 +235,13 @@ public:
         return m;
     }
     template <typename F>
+    static double medianSeconds(F&& fn, int repeats) {
+        std::vector<double> t;
+        for (int i = 0; i < repeats; ++i) t.push_back(timeSeconds(fn));
+        std::sort(t.begin(), t.end());
+        return t[t.size() / 2];
+    }
+    template <typename F>
     static double timeSeconds(F&& fn) {
         auto t0 = std::chrono::steady_clock::now();
         fn();
@@ -174,33 +250,78 @@ public:
 };
 
 // ---------- main ----------
+struct Method {
+    std::string name;
+    std::function<Image(int)> run;  // run(threads) -> filtered image
+};
+
 int main(int argc, char** argv) {
-    int size = argc > 1 ? std::stoi(argv[1]) : 1024;
-    int radius = argc > 2 ? std::stoi(argv[2]) : 5;
-    int threads = argc > 3 ? std::stoi(argv[3]) : static_cast<int>(std::thread::hardware_concurrency());
-    if (threads < 1) threads = 4;
     const float sigmaSpatial = 3.f, sigmaRange = 25.f, noiseSigma = 20.f;
+    const int hw = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+
+    // Usage:
+    //   ./bilateral [size] [radius] [threads]            demo mode (saves bmp files)
+    //   ./bilateral bench [size] [radius] [maxThreads] [repeats]   CSV to stdout
+    bool bench = argc > 1 && std::string(argv[1]) == "bench";
+    int a = bench ? 2 : 1;
+    int size = argc > a ? std::stoi(argv[a]) : (bench ? 2048 : 1024);
+    int radius = argc > a + 1 ? std::stoi(argv[a + 1]) : 5;
+    int threads = argc > a + 2 ? std::stoi(argv[a + 2]) : hw;
+    int repeats = (bench && argc > a + 3) ? std::stoi(argv[a + 3]) : 5;
+    if (threads < 1) threads = hw;
 
     Image clean = NoiseGenerator::makeTestImage(size);
     Image noisy = NoiseGenerator::addGaussian(clean, noiseSigma);
 
     SequentialFilter seq(radius, sigmaSpatial, sigmaRange);
-    ParallelFilter par(radius, sigmaSpatial, sigmaRange, threads);
+    Image ref = seq.apply(noisy);  // reference result for correctness checks
 
-    Image outSeq(size, size), outPar(size, size);
-    double tSeq = Metrics::timeSeconds([&] { outSeq = seq.apply(noisy); });
-    double tPar = Metrics::timeSeconds([&] { outPar = par.apply(noisy); });
+    std::vector<Method> methods = {
+        {"std::thread static",  [&](int t) { return ParallelFilter(radius, sigmaSpatial, sigmaRange, t).apply(noisy); }},
+        {"std::thread dynamic", [&](int t) { return DynamicFilter(radius, sigmaSpatial, sigmaRange, t).apply(noisy); }},
+    };
+    if (OpenMPFilter::available()) {
+        methods.push_back({"OpenMP static",  [&](int t) { return OpenMPFilter(radius, sigmaSpatial, sigmaRange, t, false).apply(noisy); }});
+        methods.push_back({"OpenMP dynamic", [&](int t) { return OpenMPFilter(radius, sigmaSpatial, sigmaRange, t, true).apply(noisy); }});
+    } else {
+        std::cerr << "Note: built without OpenMP, skipping OpenMP methods\n";
+    }
 
-    std::cout << "Image " << size << "x" << size << ", radius " << radius << "\n";
-    std::cout << "Sequential:        " << tSeq << " s\n";
-    std::cout << "Parallel (" << threads << " thr): " << tPar << " s\n";
-    std::cout << "Speedup:           " << tSeq / tPar << "x\n";
-    std::cout << "Max diff seq vs par: " << Metrics::maxAbsDiff(outSeq, outPar) << "\n";
+    if (bench) {
+        double tSeq = Metrics::medianSeconds([&] { seq.apply(noisy); }, repeats);
+        std::vector<int> counts;
+        for (int t = 1; t < threads; t *= 2) counts.push_back(t);
+        counts.push_back(threads);
+        std::cout << "method,threads,time_s,speedup,efficiency,max_diff\n";
+        std::cout << "sequential,1," << tSeq << ",1,1,0\n";
+        for (auto& m : methods)
+            for (int t : counts) {
+                Image out(size, size);
+                double tp = Metrics::medianSeconds([&] { out = m.run(t); }, repeats);
+                double sp = tSeq / tp;
+                std::cout << m.name << "," << t << "," << tp << "," << sp << "," << sp / t << ","
+                          << Metrics::maxAbsDiff(ref, out) << "\n" << std::flush;
+                std::cerr << m.name << " x" << t << ": " << tp << " s (" << sp << "x)\n";
+            }
+        return 0;
+    }
+
+    // ----- demo mode -----
+    double tSeq = Metrics::medianSeconds([&] { seq.apply(noisy); }, 3);
+    std::cout << "Image " << size << "x" << size << ", radius " << radius << ", " << threads << " threads\n";
+    std::cout << "Sequential:           " << tSeq << " s\n";
+    Image last(size, size);
+    for (auto& m : methods) {
+        Image out(size, size);
+        double tp = Metrics::medianSeconds([&] { out = m.run(threads); }, 3);  // median of 3 runs
+        std::cout << m.name << std::string(22 - m.name.size(), ' ') << tp << " s   speedup "
+                  << tSeq / tp << "x   max diff " << Metrics::maxAbsDiff(ref, out) << "\n";
+        last = out;
+    }
     std::cout << "PSNR noisy    vs clean: " << Metrics::psnr(clean, noisy) << " dB\n";
-    std::cout << "PSNR filtered vs clean: " << Metrics::psnr(clean, outPar) << " dB\n";
-
+    std::cout << "PSNR filtered vs clean: " << Metrics::psnr(clean, ref) << " dB\n";
     clean.saveBMP("clean.bmp");
     noisy.saveBMP("noisy.bmp");
-    outPar.saveBMP("filtered.bmp");
+    ref.saveBMP("filtered.bmp");
     std::cout << "Saved clean.bmp, noisy.bmp, filtered.bmp\n";
 }
