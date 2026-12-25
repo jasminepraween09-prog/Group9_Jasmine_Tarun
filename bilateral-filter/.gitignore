@@ -1,0 +1,5 @@
+bilateral
+bilateral_noomp
+*.bmp
+.DS_Store
+.venv
