@@ -1,5 +1,5 @@
 // Parallel Bilateral Filtering for Image Noise Reduction - Phase 2
-// Three parallel strategies: static std::thread, dynamic std::thread (atomic counter), OpenMP
+// Four parallel strategies: static std::thread, dynamic std::thread (atomic counter), Pthreads, OpenMP
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <pthread.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -179,7 +180,45 @@ public:
         return out;
     }
 };
+// ---------- Phase 2: POSIX threads (pthreads) ----------
+// Same static row split as ParallelFilter, written with the C API.
+class PthreadFilter : public BilateralFilter {
+    int numThreads;
 
+    struct Task {  // everything one thread needs (pthreads passes only one void*)
+        const PthreadFilter* self;
+        const Image* in;
+        Image* out;
+        int y0, y1;
+    };
+
+    static void* worker(void* arg) {  // pthreads requires void* fn(void*)
+        Task* t = static_cast<Task*>(arg);
+        t->self->processRows(*t->in, *t->out, t->y0, t->y1);
+        return nullptr;
+    }
+
+public:
+    PthreadFilter(int r, float ss, float sr, int threads)
+        : BilateralFilter(r, ss, sr), numThreads(std::max(1, threads)) {}
+
+    Image apply(const Image& in) const override {
+        Image out(in.width, in.height);
+        std::vector<pthread_t> ids(numThreads);
+        std::vector<Task> tasks(numThreads);  // one Task per thread, never shared
+        int rowsPer = (in.height + numThreads - 1) / numThreads;
+        int started = 0;
+        for (int t = 0; t < numThreads; ++t) {
+            int y0 = t * rowsPer, y1 = std::min(in.height, y0 + rowsPer);
+            if (y0 >= y1) break;
+            tasks[t] = {this, &in, &out, y0, y1};
+            pthread_create(&ids[t], nullptr, worker, &tasks[t]);
+            ++started;
+        }
+        for (int t = 0; t < started; ++t) pthread_join(ids[t], nullptr);  // barrier
+        return out;
+    }
+};
 // ---------- Phase 2: OpenMP ----------
 // Same row-level parallelism, written as one pragma. schedule(static) gives the
 // same contiguous blocks as ParallelFilter; schedule(dynamic) behaves like DynamicFilter.
@@ -279,6 +318,7 @@ int main(int argc, char** argv) {
     std::vector<Method> methods = {
         {"std::thread static",  [&](int t) { return ParallelFilter(radius, sigmaSpatial, sigmaRange, t).apply(noisy); }},
         {"std::thread dynamic", [&](int t) { return DynamicFilter(radius, sigmaSpatial, sigmaRange, t).apply(noisy); }},
+        {"Pthreads static",     [&](int t) { return PthreadFilter(radius, sigmaSpatial, sigmaRange, t).apply(noisy); }},
     };
     if (OpenMPFilter::available()) {
         methods.push_back({"OpenMP static",  [&](int t) { return OpenMPFilter(radius, sigmaSpatial, sigmaRange, t, false).apply(noisy); }});
