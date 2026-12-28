@@ -1,24 +1,29 @@
-Sequential baseline: 0.6041 s (2048x2048, radius 5, 15 cores)
+Sequential baseline: 0.6402 s (2048x2048, radius 5, 10 cores)
 
 | Method | Threads | Time (s) | Speedup | Efficiency | Max diff vs sequential |
 |---|---|---|---|---|---|
-| std::thread static | 1 | 0.6093 | 0.99x | 99% | 0 |
-| std::thread static | 2 | 0.3164 | 1.91x | 95% | 0 |
-| std::thread static | 4 | 0.1625 | 3.72x | 93% | 0 |
-| std::thread static | 8 | 0.0961 | 6.29x | 79% | 0 |
-| std::thread static | 15 | 0.0610 | 9.90x | 66% | 0 |
-| std::thread dynamic | 1 | 0.6151 | 0.98x | 98% | 0 |
-| std::thread dynamic | 2 | 0.3162 | 1.91x | 96% | 0 |
-| std::thread dynamic | 4 | 0.1601 | 3.77x | 94% | 0 |
-| std::thread dynamic | 8 | 0.0956 | 6.32x | 79% | 0 |
-| std::thread dynamic | 15 | 0.0598 | 10.10x | 67% | 0 |
-| OpenMP static | 1 | 0.6245 | 0.97x | 97% | 0 |
-| OpenMP static | 2 | 0.3176 | 1.90x | 95% | 0 |
-| OpenMP static | 4 | 0.1627 | 3.71x | 93% | 0 |
-| OpenMP static | 8 | 0.0991 | 6.10x | 76% | 0 |
-| OpenMP static | 15 | 0.0617 | 9.79x | 65% | 0 |
-| OpenMP dynamic | 1 | 0.6275 | 0.96x | 96% | 0 |
-| OpenMP dynamic | 2 | 0.3183 | 1.90x | 95% | 0 |
-| OpenMP dynamic | 4 | 0.1639 | 3.69x | 92% | 0 |
-| OpenMP dynamic | 8 | 0.0981 | 6.16x | 77% | 0 |
-| OpenMP dynamic | 15 | 0.0601 | 10.05x | 67% | 0 |
+| std::thread static | 1 | 0.6368 | 1.01x | 101% | 0 |
+| std::thread static | 2 | 0.3322 | 1.93x | 96% | 0 |
+| std::thread static | 4 | 0.2076 | 3.08x | 77% | 0 |
+| std::thread static | 8 | 0.1614 | 3.97x | 50% | 0 |
+| std::thread static | 10 | 0.1302 | 4.92x | 49% | 0 |
+| std::thread dynamic | 1 | 0.6370 | 1.01x | 101% | 0 |
+| std::thread dynamic | 2 | 0.3352 | 1.91x | 96% | 0 |
+| std::thread dynamic | 4 | 0.1942 | 3.30x | 82% | 0 |
+| std::thread dynamic | 8 | 0.1465 | 4.37x | 55% | 0 |
+| std::thread dynamic | 10 | 0.1318 | 4.86x | 49% | 0 |
+| Pthreads static | 1 | 0.6326 | 1.01x | 101% | 0 |
+| Pthreads static | 2 | 0.3462 | 1.85x | 92% | 0 |
+| Pthreads static | 4 | 0.1975 | 3.24x | 81% | 0 |
+| Pthreads static | 8 | 0.1482 | 4.32x | 54% | 0 |
+| Pthreads static | 10 | 0.1382 | 4.63x | 46% | 0 |
+| OpenMP static | 1 | 0.6357 | 1.01x | 101% | 0 |
+| OpenMP static | 2 | 0.3523 | 1.82x | 91% | 0 |
+| OpenMP static | 4 | 0.2057 | 3.11x | 78% | 0 |
+| OpenMP static | 8 | 0.1518 | 4.22x | 53% | 0 |
+| OpenMP static | 10 | 0.1369 | 4.68x | 47% | 0 |
+| OpenMP dynamic | 1 | 0.6452 | 0.99x | 99% | 0 |
+| OpenMP dynamic | 2 | 0.3561 | 1.80x | 90% | 0 |
+| OpenMP dynamic | 4 | 0.2016 | 3.18x | 79% | 0 |
+| OpenMP dynamic | 8 | 0.1528 | 4.19x | 52% | 0 |
+| OpenMP dynamic | 10 | 0.1386 | 4.62x | 46% | 0 |
