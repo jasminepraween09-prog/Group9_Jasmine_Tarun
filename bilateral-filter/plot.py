@@ -23,8 +23,8 @@ for r in rows:
         (int(r["threads"]), float(r["time_s"]), float(r["speedup"]),
          float(r["efficiency"]), float(r["max_diff"])))
 
-# fixed slot order (blue, orange, aqua, yellow), one marker shape per series
-STYLE = [("#257de0", "o"), ("#f47230", "s"), ("#00b894", "^"), ("#f2a600", "D")]
+# fixed slot order (blue, orange, aqua, yellow, purple), one marker shape per series
+STYLE = [("#257de0", "o"), ("#f47230", "s"), ("#00b894", "^"), ("#f2a600", "D"), ("#8e44ad", "v")]
 INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 threads = sorted({t for s in series.values() for t, *_ in s})
 
